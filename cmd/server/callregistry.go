@@ -24,6 +24,9 @@ type activeCall struct {
 	// bufferizados, então o unhold retoma ao vivo em vez de tocar um atraso
 	// acumulado (ver doHold/doUnhold).
 	held atomic.Bool
+
+	// what the browser sent for this call (for the call log)
+	vFrames, vKeys, vBytes, vErrs atomic.Int64
 }
 
 type callRegistry struct {

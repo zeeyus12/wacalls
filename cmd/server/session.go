@@ -116,6 +116,11 @@ func (s *Session) wireCall(c *meowcaller.Call, direction string, extraOnEnd func
 	// failed...) wins instead of a bare "ended" that tells the app nothing.
 	var endOnce sync.Once
 	finish := func(reason string) {
+		if reason == "" {
+			// The library reports a hang-up by the OTHER phone with an empty reason (our own hang-ups
+			// always carry one), so say that instead of a blank.
+			reason = "remote_hangup"
+		}
 		endOnce.Do(func() {
 			s.log.Info("call ended", "call_id", callID, "reason", reason)
 			s.removeCall(callID)

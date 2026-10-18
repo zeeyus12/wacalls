@@ -41,6 +41,9 @@ func (r *logRing) Write(p []byte) (int, error) {
 		if line == "" {
 			continue
 		}
+		if strings.Contains(line, "relay RTP packet summary") || strings.Contains(line, "RTP packet summary") {
+			continue // one line per packet would push everything useful out of the ring
+		}
 		if len(line) > 400 {
 			line = line[:400]
 		}

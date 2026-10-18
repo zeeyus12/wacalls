@@ -508,8 +508,34 @@ func (s *server) doWebRTC(sess *Session, w http.ResponseWriter, r *http.Request)
 		ac.src.push(pcm)
 	}
 	bridge.OnBrowserVideo = func(f media.VideoFrame) {
-		_ = ac.call.SendVideo(f.Data)
+		ac.vFrames.Add(1)
+		ac.vBytes.Add(int64(len(f.Data)))
+		if f.Keyframe {
+			ac.vKeys.Add(1)
+		}
+		if err := ac.call.SendVideo(f.Data); err != nil {
+			if ac.vErrs.Add(1) <= 3 {
+				s.log.Warn("sending the avatar video to whatsapp failed", "call_id", callID, "err", err)
+			}
+		}
 	}
+	// One line every 3 s while the call lives: what the BROWSER is feeding the call. This is what shows
+	// whether the callee's phone is getting audio and video from us at all.
+	go func() {
+		t := time.NewTicker(3 * time.Second)
+		defer t.Stop()
+		var lastV, lastK, lastA, lastS int64
+		for range t.C {
+			if _, ok := sess.reg.get(callID); !ok {
+				return
+			}
+			v, k, a, sil := ac.vFrames.Load(), ac.vKeys.Load(), ac.src.pulled.Load(), ac.src.silent.Load()
+			s.log.Info("media from browser", "call_id", callID,
+				"video_frames_3s", v-lastV, "keyframes_3s", k-lastK, "video_kb_total", ac.vBytes.Load()/1024, "video_send_errors", ac.vErrs.Load(),
+				"audio_frames_3s", a-lastA, "silence_filled_3s", sil-lastS)
+			lastV, lastK, lastA, lastS = v, k, a, sil
+		}
+	}()
 	bridge.OnTerminalICE = func() {
 		s.log.Warn("browser webrtc connection failed or closed, hanging up whatsapp call", "call_id", callID)
 		go sess.terminateCall(callID, "browser_media_failed")

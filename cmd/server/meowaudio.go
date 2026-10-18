@@ -4,6 +4,8 @@ import (
 	"io"
 	"math"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	meowcaller "github.com/purpshell/meowcaller"
 )
@@ -19,6 +21,10 @@ type liveAudioSource struct {
 	cond   *sync.Cond
 	buf    []float32
 	closed bool
+
+	// counters for the call log: frames from the browser vs. silence we had to make up
+	pulled atomic.Int64
+	silent atomic.Int64
 }
 
 func newLiveAudioSource() *liveAudioSource {
@@ -26,6 +32,9 @@ func newLiveAudioSource() *liveAudioSource {
 	s.cond = sync.NewCond(&s.mu)
 	return s
 }
+
+// maxBufferedSamples caps the backlog (400 ms): a browser that sends in bursts must not build up delay.
+const maxBufferedSamples = 6400
 
 func (s *liveAudioSource) push(pcm []float32) {
 	if len(pcm) == 0 {
@@ -37,21 +46,41 @@ func (s *liveAudioSource) push(pcm []float32) {
 		return
 	}
 	s.buf = append(s.buf, pcm...)
+	if len(s.buf) > maxBufferedSamples { // keep the freshest 120 ms
+		s.buf = append([]float32(nil), s.buf[len(s.buf)-meowcaller.FrameSamples*2:]...)
+	}
 	s.cond.Signal()
 	s.mu.Unlock()
 }
 
+// ReadFrame is pulled by the call library every 60 ms. A real-time source must NEVER block the send loop:
+// when the browser has not delivered a full frame (late, bursty, tab throttled, audio not started yet)
+// it waits a few ms and then returns SILENCE, so the callee's phone always receives audio packets.
+// Blocking here meant no audio at all while the browser was quiet, and a phone that gets no audio sits on
+// "Connecting".
 func (s *liveAudioSource) ReadFrame() ([]float32, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for len(s.buf) < meowcaller.FrameSamples && !s.closed {
+	if len(s.buf) < meowcaller.FrameSamples && !s.closed {
+		// brief grace period for a frame that is a few ms late
+		timer := time.AfterFunc(15*time.Millisecond, func() {
+			s.mu.Lock()
+			s.cond.Broadcast()
+			s.mu.Unlock()
+		})
 		s.cond.Wait()
+		timer.Stop()
+	}
+	if s.closed && len(s.buf) < meowcaller.FrameSamples {
+		return nil, io.EOF
 	}
 	if len(s.buf) < meowcaller.FrameSamples {
-		return nil, io.EOF
+		s.silent.Add(1)
+		return make([]float32, meowcaller.FrameSamples), nil
 	}
 	frame := append([]float32(nil), s.buf[:meowcaller.FrameSamples]...)
 	s.buf = s.buf[meowcaller.FrameSamples:]
+	s.pulled.Add(1)
 	return frame, nil
 }
 
